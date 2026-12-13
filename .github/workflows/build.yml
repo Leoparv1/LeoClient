@@ -1,0 +1,133 @@
+# Dosya yolu repoda: .github/workflows/build.yml
+name: Build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (Fabric 1.21.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Projeyi otomatik bulur:
+      #  - repo kokunde / alt klasorde settings.gradle varsa onu kullanir
+      #  - yoksa repodaki zip'lerden SADECE en son yuklenenini (commit zamanina gore) acar
+      - name: Proje klasorunu bul
+        id: proj
+        shell: bash
+        run: |
+          set -eu
+          echo "--- Repo icerigi ---"
+          ls -la
+          if [ -z "$(find . -maxdepth 4 -name settings.gradle -not -path './.git/*' | head -n 1)" ]; then
+            best=""
+            best_t=-1
+            while IFS= read -r z; do
+              t=$(git log -1 --format=%ct -- "$z" 2>/dev/null || true)
+              t=${t:-0}
+              echo "Zip bulundu: $z (son commit zamani: $t)"
+              if [ "$t" -gt "$best_t" ]; then
+                best="$z"
+                best_t="$t"
+              fi
+            done < <(find . -maxdepth 2 -name '*.zip' -not -path './.git/*')
+            if [ -n "$best" ]; then
+              echo "Kullanilan zip (en son yuklenen): $best"
+              rm -rf _acilan
+              unzip -q -o "$best" -d _acilan
+            fi
+          fi
+          SETTINGS=$(find . -maxdepth 4 -name settings.gradle -not -path './.git/*' | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::settings.gradle bulunamadi. Repoya proje zip'ini (veya build.gradle, settings.gradle, src/) yukle."
+            exit 1
+          fi
+          DIR=$(dirname "$SETTINGS")
+          echo "Proje klasoru: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: JDK 21 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Repoda gradlew yok; Loom 1.14 icin Gradle 9.2+ gerekir.
+      - name: Gradle 9.2.1 kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.2.1
+
+      - name: Derle
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: gradle build --console=plain
+
+      # Jar gercekten uretildi mi, fabric.mod.json duzgun mu?
+      - name: Jar dogrula
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          set -euo pipefail
+          JAR=$(ls build/libs/leopar-client-*.jar | grep -v -- '-sources' | head -n 1)
+          echo "Jar: $JAR"
+          unzip -l "$JAR" | grep -E 'fabric.mod.json|leopar.mixins.json|net/leopar/client/LeoparClient.class'
+          unzip -p "$JAR" fabric.mod.json | tee /tmp/fabric.mod.json
+          if grep -q '\${version}' /tmp/fabric.mod.json; then
+            echo "::error::fabric.mod.json icinde \${version} acilmamis"
+            exit 1
+          fi
+
+      - name: Jar'i yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: leopar-client-1.21.11
+          path: |
+            ${{ steps.proj.outputs.dir }}/build/libs/*.jar
+            !${{ steps.proj.outputs.dir }}/build/libs/*-sources.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  # v1.4.0 gibi bir etiket (tag) atinca otomatik "deneysel" release olusturur.
+  release:
+    name: Release (pre-release)
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Jar'i indir
+        uses: actions/download-artifact@v4
+        with:
+          name: leopar-client-1.21.11
+          path: dist
+
+      - name: GitHub Release olustur
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/*.jar \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Leopar Client $TAG (deneysel)" \
+            --prerelease \
+            --generate-notes
+            
