@@ -1,4 +1,3 @@
-# Dosya yolu repoda: .github/workflows/build.yml
 name: Build
 
 on:
@@ -27,9 +26,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Projeyi otomatik bulur:
-      #  - repo kokunde / alt klasorde settings.gradle varsa onu kullanir
-      #  - yoksa repodaki zip'lerden SADECE en son yuklenenini (commit zamanina gore) acar
+      # Proje klasorunu otomatik bulur (repo kokunde, alt klasorde ya da zip icinde olsa da).
+      # Repoda birden fazla zip varsa SADECE en son yuklenen (commit'lenen) zip kullanilir.
       - name: Proje klasorunu bul
         id: proj
         shell: bash
@@ -57,7 +55,7 @@ jobs:
           fi
           SETTINGS=$(find . -maxdepth 4 -name settings.gradle -not -path './.git/*' | head -n 1)
           if [ -z "$SETTINGS" ]; then
-            echo "::error::settings.gradle bulunamadi. Repoya proje zip'ini (veya build.gradle, settings.gradle, src/) yukle."
+            echo "::error::settings.gradle bulunamadi. build.gradle, settings.gradle ve src/ klasoru repoya yuklenmemis."
             exit 1
           fi
           DIR=$(dirname "$SETTINGS")
@@ -80,7 +78,7 @@ jobs:
         working-directory: ${{ steps.proj.outputs.dir }}
         run: gradle build --console=plain
 
-      # Jar gercekten uretildi mi, fabric.mod.json duzgun mu?
+      # Deneysel test: jar gercekten uretildi mi, fabric.mod.json duzgun mu?
       - name: Jar dogrula
         working-directory: ${{ steps.proj.outputs.dir }}
         run: |
@@ -104,7 +102,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # v1.4.0 gibi bir etiket (tag) atinca otomatik "deneysel" release olusturur.
+  # v1.1.1 gibi bir etiket (tag) atinca otomatik "deneysel" release olusturur.
   release:
     name: Release (pre-release)
     needs: build
